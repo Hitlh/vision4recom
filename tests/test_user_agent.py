@@ -8,8 +8,15 @@ from pathlib import Path
 from typing import Any
 
 from vision4recom.agents import UserAgent
-from vision4recom.data import ItemProfileStore, MindNewsStore, MindUserStore
-from vision4recom.tools import ItemProfileTool, UserHistoryTool, UserInterestStatsTool
+from vision4recom.data import ItemProfileStore, MindBehaviorStore, MindNewsStore, MindUserStore
+from vision4recom.tools import (
+    CurrentHistoryItemTool,
+    CurrentHistoryTool,
+    CurrentInterestStatsTool,
+    ItemProfileTool,
+    UserHistoryTool,
+    UserInterestStatsTool,
+)
 
 
 def write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
@@ -18,10 +25,11 @@ def write_jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
             handle.write(json.dumps(row) + "\n")
 
 
-def write_fixtures(tmp: Path) -> tuple[Path, Path, Path]:
+def write_fixtures(tmp: Path) -> tuple[Path, Path, Path, Path]:
     news_path = tmp / "news.jsonl"
     users_path = tmp / "users.jsonl"
     profiles_path = tmp / "item_profiles.jsonl"
+    behaviors_path = tmp / "behaviors.jsonl"
 
     write_jsonl(
         news_path,
@@ -83,7 +91,26 @@ def write_fixtures(tmp: Path) -> tuple[Path, Path, Path]:
             },
         ],
     )
-    return news_path, users_path, profiles_path
+    write_jsonl(
+        behaviors_path,
+        [
+            {
+                "impression_id": "I1",
+                "user_id": "U1",
+                "time": "2019-11-15T08:00:00",
+                "history": ["N1"],
+                "impressions": [{"news_id": "N3", "label": 1}],
+            },
+            {
+                "impression_id": "I2",
+                "user_id": "U1",
+                "time": "2019-11-15T09:00:00",
+                "history": ["N1", "N2"],
+                "impressions": [{"news_id": "N3", "label": 0}],
+            },
+        ],
+    )
+    return news_path, users_path, profiles_path, behaviors_path
 
 
 @dataclass
@@ -135,13 +162,28 @@ class FakeProvider:
         )
 
 
+class FakeImpressionProvider(FakeProvider):
+    async def chat_with_retry(self, **kwargs: Any) -> FakeResponse:
+        self.calls += 1
+        if self.calls == 1:
+            return FakeResponse(
+                content=None,
+                tool_calls=[
+                    FakeToolCall("call-1", "current_history", {"k": 5}),
+                    FakeToolCall("call-2", "current_interest_stats", {"top_n": 5}),
+                ],
+            )
+        return FakeResponse(content="The current history shows a focused NBA interest.", tool_calls=[])
+
+
 class UserAgentTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
-        news_path, users_path, profiles_path = write_fixtures(Path(self.tmp.name))
+        news_path, users_path, profiles_path, behaviors_path = write_fixtures(Path(self.tmp.name))
         self.news_store = MindNewsStore(news_path)
         self.profile_store = ItemProfileStore(profiles_path)
         self.user_store = MindUserStore(users_path, self.news_store, self.profile_store)
+        self.behavior_store = MindBehaviorStore(behaviors_path, self.news_store, self.profile_store)
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
@@ -180,6 +222,33 @@ class UserAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.tools_used, ["user_history", "user_interest_stats"])
         self.assertEqual(result.iterations, 2)
         self.assertEqual(provider.calls, 2)
+
+    async def test_impression_tools_are_scoped(self) -> None:
+        history = await CurrentHistoryTool(self.behavior_store, "I1", default_k=5).execute()
+        self.assertIn("1 history clicks", history)
+        self.assertIn("N1", history)
+        self.assertNotIn("N2", history)
+
+        stats = await CurrentInterestStatsTool(self.behavior_store, "I1").execute()
+        self.assertIn("Top categories: sports (1)", stats)
+        self.assertNotIn("health", stats)
+
+        allowed = await CurrentHistoryItemTool(self.behavior_store, "I1").execute(news_id="N1")
+        denied = await CurrentHistoryItemTool(self.behavior_store, "I1").execute(news_id="N3")
+        self.assertIn("basketball", allowed)
+        self.assertIn("Access denied", denied)
+
+    async def test_impression_agent_uses_only_bound_history(self) -> None:
+        provider = FakeImpressionProvider()
+        agent = UserAgent(provider=provider, behavior_store=self.behavior_store, model="fake-model")
+        result = await agent.profile_impression("I1")
+
+        self.assertEqual(result.impression_id, "I1")
+        self.assertEqual(result.user_id, "U1")
+        self.assertEqual(result.history_hash, self.behavior_store.require("I1").history_hash())
+        self.assertEqual(result.tools_used, ["current_history", "current_interest_stats"])
+        schemas = provider.calls
+        self.assertEqual(schemas, 2)
 
 
 if __name__ == "__main__":

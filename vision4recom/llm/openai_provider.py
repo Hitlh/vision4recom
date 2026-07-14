@@ -69,11 +69,14 @@ class OpenAIProvider(LLMProvider):
         usage = response.usage
         usage_data = {}
         if usage:
-            usage_data = {
-                "prompt_tokens": usage.prompt_tokens,
-                "completion_tokens": usage.completion_tokens,
-                "total_tokens": usage.total_tokens,
-            }
+            if hasattr(usage, "model_dump"):
+                usage_data = usage.model_dump(exclude_none=True)
+            else:
+                usage_data = {
+                    "prompt_tokens": usage.prompt_tokens,
+                    "completion_tokens": usage.completion_tokens,
+                    "total_tokens": usage.total_tokens,
+                }
 
         return LLMResponse(
             content=message.content,
@@ -93,4 +96,3 @@ class OpenAIProvider(LLMProvider):
         except json.JSONDecodeError:
             return {"_raw": raw_arguments}
         return parsed if isinstance(parsed, dict) else {"_raw": raw_arguments}
-

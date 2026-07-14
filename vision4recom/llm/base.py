@@ -35,7 +35,7 @@ class LLMResponse:
     content: str | None
     tool_calls: list[ToolCallRequest] = field(default_factory=list)
     finish_reason: str = "stop"
-    usage: dict[str, int] = field(default_factory=dict)
+    usage: dict[str, Any] = field(default_factory=dict)
 
     @property
     def has_tool_calls(self) -> bool:
@@ -131,4 +131,3 @@ class LLMProvider(ABC):
             temperature=temperature,
             tool_choice=tool_choice,
         )
-

@@ -1,7 +1,10 @@
 .env
 *.zip
 data/
+!vision4recom/data/
+vision4recom/data/*
+!vision4recom/data/__init__.py
+!vision4recom/data/behavior_store.py
 venv/
 __pycache__/
 *.pyc
-
